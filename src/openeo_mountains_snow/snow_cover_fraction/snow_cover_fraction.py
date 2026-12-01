@@ -58,13 +58,19 @@ def run_openeo(cfg : DictConfig) -> None:
     # define time period
     time_period = list(cfg.experiment.temporal_extent) or ['2022-09-01', '2023-05-01']
 
-    representative_pixels = snow_cover_fraction_cube(aoi,time_period, c, cfg )
+    representative_pixels = snow_cover_fraction_cube(
+        aoi,
+        time_period,
+        c,
+        cfg,
+        neighborhood_size=cfg.experiment.get("neighborhood_size"),
+    )
 
     job_options = dict(cfg.experiment.job_options)
     representative_pixels.execute_batch( "representative_pixels_senales_multirange_classified.nc", title=(cfg.experiment.title_prefix or "") , filename_prefix=cfg.experiment.title_prefix , job_options=job_options)
 
 
-def apply_representative_pixels(bands_indices: openeo.DataCube, neighborhood_size: int = 500) -> openeo.DataCube:
+def apply_representative_pixels(bands_indices: openeo.DataCube, neighborhood_size: int = 1024) -> openeo.DataCube:
     """Apply the SnowFLAKES representative pixels UDF to a pre-built inputs cube.
 
     Sensor-agnostic: any cube whose bands match the names expected by
@@ -95,39 +101,22 @@ def snow_cover_fraction_cube(aoi, time_period, c, cfg, neighborhood_size: int | 
 
     Args:
         neighborhood_size: apply_neighborhood window size in pixels (x and y).
-            Default: derived from the AOI (see `aoi_neighborhood_size`) so the UDF trains
-            once on the full area; 3038 for parameterised (UDP) AOIs.
+        Preferably the UDF trains on an as large as possible region
+            
     """
-    if neighborhood_size is None:
-        neighborhood_size = 1024 if isinstance(aoi, Parameter) else aoi_neighborhood_size(aoi)
     bands_indices = snowflake_inputs_cube(aoi, time_period, c, cfg)
     return apply_representative_pixels(bands_indices, neighborhood_size)
 
-
-def aoi_neighborhood_size(aoi, resolution: float = 10, tile: int = 128) -> int:
-    """Window (px) covering the whole AOI in one apply_neighborhood chunk.
-
-    The backend's chunk grid is not aligned to the AOI corner (seen: 128 px offset), so a
-    window equal to the AOI size splits it into small edge chunks that lack training
-    samples. Pad by two tiles and round up to a tile multiple.
-    """
-    x0, y0, x1, y1 = aoi_shape(aoi).bounds
-    geod = Geod(ellps="WGS84")
-    width = max(geod.inv(x0, y0, x1, y0)[2], geod.inv(x0, y1, x1, y1)[2])
-    height = geod.inv(x0, y0, x0, y1)[2]
-    return (math.ceil(max(width, height) / resolution / tile) + 2) * tile
-
-
 def snowflake_inputs_cube(aoi, time_period, connection, cfg):
-    classes = None
-    if cfg.omnicloudmask.model_url is not None:
-        classes = omnicloudmask_classes(aoi, time_period, connection, cfg)
-    mask = cloud_water_mask(aoi, time_period, connection, cfg, classes=classes)
     sentinel2_bands = connection.load_collection(
         cfg.sentinel2_l1c.collection,
         spatial_extent=aoi,
         temporal_extent=time_period,
         bands=cfg.sentinel2_l1c.bands)
+    classes = None
+    if cfg.omnicloudmask.model_url is not None:
+        classes = omnicloudmask_classes(sentinel2_bands, cfg)
+    mask = cloud_water_mask(aoi, time_period, connection, cfg, classes=classes)
     # DN -> reflectance: the training thresholds are in reflectance; sun angle bands stay in degrees.
     names = sentinel2_bands.metadata.band_names
     sentinel2_bands = sentinel2_bands.apply_dimension(

@@ -2,20 +2,20 @@
 
 import openeo
 from omegaconf import DictConfig
-from openeo.processes import any, if_
+from openeo.processes import any, array_create, if_
 
 
-def omnicloudmask_classes(region, time_period, conn: openeo.Connection, cfg: DictConfig, dilation_iterations: int = 3):
+def omnicloudmask_classes(s2_dn, cfg: DictConfig, dilation_iterations: int = 3):
     """OmniCloudMask on L1C via predict_onnx: 0 clear, 1 thick cloud, 2 thin cloud, 3 shadow, 255 nodata.
 
+    `s2_dn`: L1C cube in raw DN (not yet scaled to reflectance) containing B04, B03 and B8A.
     Thick cloud is dilated like SnowFLAKES `create_omnicloudmask` (scipy binary_dilation, cross
     structure, `dilation_iterations` times == diamond of that radius).
     """
-    rgn = conn.load_collection(
-        cfg.sentinel2_l1c.collection,
-        spatial_extent=region,
-        temporal_extent=time_period,
-        bands=["B04", "B03", "B8A"])
+    names = ["B04", "B03", "B8A"]  # band order required by the model
+    rgn = s2_dn.apply_dimension(
+        dimension="bands", process=lambda d: array_create([d[n] for n in names])
+    ).rename_labels(dimension="bands", target=names)
     rgn = rgn.process("convert_data_type", data=rgn, data_type="float32")
     predicted = rgn.process("predict_onnx", data=rgn, model=cfg.omnicloudmask.model_url)
     classes = predicted.reduce_dimension(dimension="bands", reducer=lambda x: x.array_element(0))
@@ -37,10 +37,8 @@ def glacier_mask(region, conn: openeo.Connection, cfg: DictConfig):
 
 
 def cloud_water_mask(region, time_period, conn: openeo.Connection, cfg:DictConfig, classes=None):
-    """`classes`: precomputed `omnicloudmask_classes`, to avoid predicting twice."""
+    """`classes`: `omnicloudmask_classes` output; required when `cfg.omnicloudmask.model_url` is set."""
     if cfg.omnicloudmask.model_url is not None:
-        if classes is None:
-            classes = omnicloudmask_classes(region, time_period, conn, cfg)
         cloud_mask = classes.apply(lambda x: (x == 1).or_(x == 2))
     else:
         scl = conn.load_collection(
