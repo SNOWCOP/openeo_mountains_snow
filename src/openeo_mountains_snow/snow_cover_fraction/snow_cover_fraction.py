@@ -8,10 +8,10 @@ import shapely
 from omegaconf import DictConfig, OmegaConf
 from openeo import UDF
 from openeo.api.process import Parameter
-from openeo.processes import array_append, array_create
+from openeo.processes import all as all_, array_append, array_create, if_, is_valid
 from pyproj import Geod, Transformer
 
-from openeo_mountains_snow.common.masks import cloud_water_mask, glacier_mask, omnicloudmask_classes
+from openeo_mountains_snow.common.masks import cloud_water_masks, glacier_mask, omnicloudmask_classes
 from openeo_mountains_snow.common.sun import aoi_shape
 from openeo_mountains_snow.common.terrain import local_incidence_angle, shadow_mask
 from openeo_mountains_snow.config import REPRESENTATIVE_PIXELS_UDF
@@ -80,14 +80,38 @@ def apply_representative_pixels(bands_indices: openeo.DataCube, neighborhood_siz
             Defaults to 500 px (≈5 km at 10 m, suitable for small test areas).
     """
     result = bands_indices.apply_neighborhood(
-        process=UDF.from_file(str(REPRESENTATIVE_PIXELS_UDF), runtime="Python", version="3.11", context={"classify": True}),
+        process=UDF.from_file(str(REPRESENTATIVE_PIXELS_UDF), runtime="Python", version="3.11",
+                              context={"classify": True, "apply_output_masks": False}),
         size=[
             {"dimension": "x", "value": neighborhood_size, "unit": "px"},
             {"dimension": "y", "value": neighborhood_size, "unit": "px"},
             {"dimension": "t", "value": "P1D"},
         ],
     )
-    return result.rename_labels(dimension="bands", target=[REPRESENTATIVE_PIXEL_BAND_NAME])
+    result = result.rename_labels(dimension="bands", target=[REPRESENTATIVE_PIXEL_BAND_NAME])
+    return finalize_scf_cube(result, bands_indices)
+
+
+def finalize_scf_cube(scf: openeo.DataCube, inputs: openeo.DataCube) -> openeo.DataCube:
+    """Assign final codes outside the classifier using the preserved input masks.
+
+    Source validity was calculated before cloud/water exclusion. It takes
+    priority over cloud, water, glacier and SCF, in that order. Optional mask
+    bands keep sensor-specific callers supplying their own inputs compatible.
+    """
+    result = scf.apply(lambda x: if_(is_valid(x), x, 255))
+
+    def mask_band(name):
+        return inputs.filter_bands([name]).reduce_dimension(dimension="bands", reducer="first")
+
+    for band, code in (("glacier", 215), ("water_mask", 210), ("cloud_mask", 205)):
+        if band in inputs.metadata.band_names:
+            mask = mask_band(band).apply(lambda x: if_(is_valid(x), x == 1, False))
+            result = result.mask(mask, replacement=code)
+    if "source_valid" in inputs.metadata.band_names:
+        missing_source = mask_band("source_valid").apply(lambda x: if_(is_valid(x), x != 1, True))
+        result = result.mask(missing_source, replacement=255)
+    return result
 
 
 def snow_cover_fraction_cube(aoi, time_period, c, cfg, neighborhood_size: int | None = None):
@@ -101,6 +125,13 @@ def snow_cover_fraction_cube(aoi, time_period, c, cfg, neighborhood_size: int | 
     if neighborhood_size is None:
         neighborhood_size = 1024 if isinstance(aoi, Parameter) else aoi_neighborhood_size(aoi)
     bands_indices = snowflake_inputs_cube(aoi, time_period, c, cfg)
+    required_masks = {"cloud_mask", "water_mask", "source_valid"}
+    if cfg.glacier_mask.stac_url is not None:
+        required_masks.add("glacier")
+    missing_masks = required_masks - set(bands_indices.metadata.band_names)
+    if missing_masks:
+        raise ValueError(f"SCF inputs are missing mask bands {sorted(missing_masks)}. "
+                         "Reload the package or restart the notebook kernel before building the graph.")
     return apply_representative_pixels(bands_indices, neighborhood_size)
 
 
@@ -122,7 +153,7 @@ def snowflake_inputs_cube(aoi, time_period, connection, cfg):
     classes = None
     if cfg.omnicloudmask.model_url is not None:
         classes = omnicloudmask_classes(aoi, time_period, connection, cfg)
-    mask = cloud_water_mask(aoi, time_period, connection, cfg, classes=classes)
+    cloud, water = cloud_water_masks(aoi, time_period, connection, cfg, classes=classes)
     sentinel2_bands = connection.load_collection(
         cfg.sentinel2_l1c.collection,
         spatial_extent=aoi,
@@ -134,15 +165,24 @@ def snowflake_inputs_cube(aoi, time_period, connection, cfg):
         dimension="bands",
         process=lambda x: array_create([x[i] / 10000 if n.startswith("B") else x[i] for i, n in enumerate(names)]),
     ).rename_labels(dimension="bands", target=names)
-    masked_s2 = sentinel2_bands.mask(mask)
+    # Preserve source validity before cloud/water masking so missing observations
+    # remain 255 even where an ancillary mask identifies a thematic class.
+    spectral_names = [n for n in names if n.startswith("B")]
+    source_valid = sentinel2_bands.filter_bands(spectral_names).reduce_dimension(
+        dimension="bands", reducer=lambda x: all_(array_create([is_valid(x[i]) for i in range(len(spectral_names))]))
+    )
+    masked_s2 = sentinel2_bands.mask(cloud | water)
 
     s2_with_local_angle = local_incidence_angle(masked_s2, aoi, time_period, connection, cfg,
                                                 bands_to_retain=[n for n in names if n.startswith("B")])
     cloud_shadow = None if classes is None else classes.apply(lambda x: x == 3)
     inputs = add_indices(shadow_mask(s2_with_local_angle, aoi, cloud_shadow=cloud_shadow))
-    glacier = glacier_mask(aoi, connection, cfg)
-    if glacier is not None:
-        inputs = inputs.merge_cubes(glacier.add_dimension(name="bands", label="glacier", type="bands"))
+    masks = {"source_valid": source_valid, "cloud_mask": cloud, "water_mask": water,
+             "glacier": glacier_mask(aoi, connection, cfg)}
+    for name, mask in masks.items():
+        if mask is not None:
+            mask = mask.resample_cube_spatial(sentinel2_bands, method="near")
+            inputs = inputs.merge_cubes(mask.add_dimension(name="bands", label=name, type="bands"))
     return inputs
 
 

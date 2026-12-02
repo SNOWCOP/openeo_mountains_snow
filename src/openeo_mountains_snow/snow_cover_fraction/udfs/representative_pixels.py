@@ -49,10 +49,55 @@ def apply_datacube(cube :xarray.DataArray, context) -> xarray.DataArray:
     values = np.concatenate([training_labels(cube.isel(t=[i]), context) for i in range(cube.sizes["t"])], axis=0)
     if context.get("classify", False):
         values = classify_scenes(cube, values)
+        values = clean_scf(cube, values)
+        # The standard pipeline assigns codes with openEO mask processes after
+        # this UDF. Keep this fallback for callers running the UDF directly.
+        if context.get("apply_output_masks", True):
+            values = apply_output_masks(cube, values)
 
     out = cube.sel(bands=["B03"])
     out = out.copy(data=values.astype(cube.dtype).reshape(out.shape))
     return out.isel(t=0, drop=True) if squeezed else out
+
+
+def clean_scf(cube, values):
+    """Apply SnowFLAKES remove_low_scf rules before assigning thematic codes.
+
+    Reflectance thresholds use B03 (green), B11 (SWIR), and blue minus NIR.
+    Without a glacier mask, treat the area as non-glacier.
+    """
+    result = values.copy()
+    valid = np.isfinite(result) & (result >= 0) & (result <= 100)
+    shadow = cube.sel(bands="shadow_mask").transpose("t", "y", "x").values
+    green = cube.sel(bands="B03").transpose("t", "y", "x").values
+    swir = cube.sel(bands="B11").transpose("t", "y", "x").values
+    diff = cube.sel(bands="diff_B_NIR").transpose("t", "y", "x").values
+    non_glacier = (
+        cube.sel(bands="glacier").transpose("t", "y", "x").values == 0
+        if "glacier" in cube.bands.values else np.True_
+    )
+    low_scf = valid & (result < 50) & non_glacier
+    shadow_correction = (shadow == 1) & (diff > 0) & (diff < 0.06) & (result > 0)
+    sun_correction = (shadow == 0) & ((swir > 0.2) | (green < 0.15))
+    result[(valid & (result < 10)) | (low_scf & (shadow_correction | sun_correction))] = 0
+    return result
+
+
+def apply_output_masks(cube, values):
+    """Final codes, in priority order: source nodata, cloud, water, glacier, SCF.
+
+    Ancillary bands are optional for callers supplying their own inputs cube.
+    Glacier pixels are eligible for sun training and are classified before masking.
+    """
+    result = np.where(np.isfinite(values), values, 255).copy()
+    for band, code in (("glacier", 215), ("water_mask", 210), ("cloud_mask", 205)):
+        if band in cube.bands.values:
+            mask = cube.sel(bands=band).transpose("t", "y", "x").values == 1
+            result[mask] = code
+    if "source_valid" in cube.bands.values:
+        valid = cube.sel(bands="source_valid").transpose("t", "y", "x").values == 1
+        result[~valid] = 255
+    return result
 
 
 def classify_scenes(cube, labels):
@@ -126,7 +171,7 @@ def training_labels(cube, context):
         ) & valid_sun & (shadow_mask == 0)
     )
 
-    # SnowFLAKES excludes glacier pixels from shadow training (glacier band optional).
+    # Match SnowFLAKES: glaciers are eligible for sun training only.
     glacier = cube.sel(bands="glacier").values == 1 if "glacier" in cube.bands.values else np.False_
     eligible_shadow = (
         np.isfinite(shadow_mask) & (shadow_mask != 0)

@@ -34,8 +34,8 @@ def generate_udp(cfg : DictConfig) -> None:
         }
     }
     udp = build_process_dict(scf_cube, "sentinel2_snow_cover_fraction",
-                             "Computes snow cover fraction at 10m resolution, with clouded areas set to nodata.",
-                             description="Computes snow cover fraction at 10m resolution, with clouded areas set to nodata. The implementation is based on the SnowFLAKES algorithm by EURAC.",
+                             "Computes snow cover fraction at 10m resolution with glacier, water and cloud codes.",
+                             description="Computes snow cover fraction (0-100), with glaciers=215, water=210, clouds=205 and other nodata=255. Glacier pixels are eligible for sun training only. The implementation is based on the SnowFLAKES algorithm by EURAC.",
                              links=[{"rel": "about", "href": "https://github.com/bare92/SnowFLAKES"}],
                              categories=["snow"],
                              parameters=[spatial_extent,temporal_extent], returns=returns,
