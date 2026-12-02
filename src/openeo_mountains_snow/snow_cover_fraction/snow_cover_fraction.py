@@ -105,7 +105,7 @@ def snow_cover_fraction_cube(aoi, time_period, c, cfg, neighborhood_size: int | 
             
     """
     bands_indices = snowflake_inputs_cube(aoi, time_period, c, cfg)
-    return apply_representative_pixels(bands_indices, neighborhood_size)
+    return apply_representative_pixels(bands_indices, neighborhood_size or 1024)
 
 def snowflake_inputs_cube(aoi, time_period, connection, cfg):
     sentinel2_bands = connection.load_collection(

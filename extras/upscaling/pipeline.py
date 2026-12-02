@@ -32,8 +32,8 @@ def build_conditional_probability_cube(
     spatial_extent: dict,
 ) -> openeo.DataCube:
     """Conditional probability datacube for one temporal window."""
-    (conditional_probability, _, _), _ = _conditional_probability(connection, temporal_extent, spatial_extent)
-    return conditional_probability
+    cube, labels = _conditional_probability(connection, temporal_extent, spatial_extent)
+    return cube.filter_bands([f"cp_{b}" for b in labels]).rename_labels(dimension="bands", target=labels)
 
 
 def build_conditional_probability_with_inputs_cube(
@@ -42,11 +42,7 @@ def build_conditional_probability_with_inputs_cube(
     spatial_extent: dict,
 ) -> openeo.DataCube:
     """Conditional probability plus its numerator (snow_sum_*) and denominator (snow_occur_*)."""
-    (conditional_probability, snow_sum, occurrences), labels = _conditional_probability(
-        connection, temporal_extent, spatial_extent
-    )
-    return (
-        conditional_probability.rename_labels(dimension="bands", target=[f"cp_{b}" for b in labels])
-        .merge_cubes(snow_sum.rename_labels(dimension="bands", target=[f"snow_sum_{b}" for b in labels]))
-        .merge_cubes(occurrences.rename_labels(dimension="bands", target=[f"snow_occur_{b}" for b in labels]))
-    )
+    cube, labels = _conditional_probability(connection, temporal_extent, spatial_extent)
+    return cube.rename_labels(
+        dimension="bands",
+        target=[f"cp_{b}" for b in labels] + [f"snow_sum_{b}" for b in labels] + [f"snow_occur_{b}" for b in labels])

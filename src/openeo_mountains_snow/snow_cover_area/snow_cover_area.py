@@ -27,10 +27,8 @@ def conditional_probability_inputs(
     all_masks, labels = compute_snow_cover_fraction_range_masks(
         connection, high_resolution_snow, temporal_extent, spatial_extent
     )
-    conditional_probability, _, occurrences = compute_conditional_probability(all_masks, labels)
-    return conditional_probability.rename_labels(
-        dimension="bands", target=[f"cp_{b}" for b in labels]
-    ).merge_cubes(occurrences.rename_labels(dimension="bands", target=[f"occ_{b}" for b in labels]))
+    return compute_conditional_probability(all_masks, labels).filter_bands(
+        [f"cp_{b}" for b in labels] + [f"occ_{b}" for b in labels])
 
 
 def snow_cover_area_inputs(
