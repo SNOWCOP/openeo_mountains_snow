@@ -1,0 +1,15 @@
+# @package _global_
+# Metadata-derived rerun of j-2611271459444c3094db729d55767109
+
+aoi: [-70.62001240310295, -36.00872064125644, -70.5298817400199, -35.935455666494406]
+aoi_crs: "EPSG:4326"
+temporal_extent: ["2023-09-01", "2024-03-01"]
+neighborhood_size: 1152
+title_prefix: "Reproduction attempt"
+job_options:
+  driver-memory: "2G"
+  driver-memoryOverhead: "2G"
+  executor-memory: "6G"
+  executor-memoryOverhead: "18G"
+  python-memory: "disable"
+  max-executors: 6
