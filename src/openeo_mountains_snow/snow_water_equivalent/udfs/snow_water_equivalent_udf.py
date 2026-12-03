@@ -7,10 +7,13 @@ redistributed over the accumulation days in proportion to their precipitation.
 
 Input bands (per t): 0 = SCA (0/100/205, NaN = no data), 1 = air temperature (°C),
 2 = precipitation (mm/day), 3 = incoming shortwave radiation (W/m²).
-Output band ``swe`` in mm, rounded to whole mm; NaN where SCA is cloud/no data.
+Output bands: ``swe`` in mm, rounded to whole mm, and ``days_since_obs``, the age of the SCA
+observation the SWE rests on (0 on observed days, NaN where the pixel has never been observed).
 TODO: current mitigation for sparse MODIS offering on CDSE. The snowpack is carried through
-those days: the SCA is gap-filled with the last known value (the first known value before
-the first observation).
+unobserved days (cloud / no data): the SCA is gap-filled with the last known value (the first known
+value before the first observation) and SWE is NOT masked there. ``days_since_obs`` is the
+uncertainty marker: days since the last observation, or minus the days until the first observation
+for dates before it. Pixels never observed have NaN SWE.
 
 Context ``basin_sca`` ({"YYYY-MM-DD": percent}): basin-wide SCA series, as in the original;
 missing dates are linearly interpolated. Without it, the SCA of the neighborhood is used.
@@ -141,11 +144,27 @@ def get_swe(sca, melt, status, delta, sca_sum, tot_acc):
     return swe
 
 
+def days_since_observation(known):
+    """Per pixel and date: days since the last observation (0 on observed dates). Before the first
+    observation: minus the days until it. NaN if the pixel is never observed. `known`: (t, y, x) bool."""
+    n = known.shape[0]
+    since = np.full(known.shape, np.nan, dtype=np.float32)
+    since[0] = np.where(known[0], 0, np.nan)
+    for i in range(1, n):
+        since[i] = np.where(known[i], 0, since[i - 1] + 1)
+    until = np.full(known.shape, np.nan, dtype=np.float32)
+    until[-1] = np.where(known[-1], 0, np.nan)
+    for i in range(n - 2, -1, -1):
+        until[i] = np.where(known[i], 0, until[i + 1] + 1)
+    return np.where(np.isnan(since), -until, since)
+
+
 def apply_datacube(cube: xr.DataArray, context: dict) -> xr.DataArray:
     p = {**DEFAULTS, **(context or {})}
     #TODO define a better fix
     observed = cube.isel(bands=0).values.astype(np.float32)
     unknown = ~(observed <= 100)  # cloud (205), no data (NaN) or other flags
+    days_since_obs = days_since_observation(~unknown)
     sca = np.where(unknown, np.nan, observed)
     for i in range(1, len(sca)):  # forward fill
         sca[i] = np.where(np.isnan(sca[i]), sca[i - 1], sca[i])
@@ -171,7 +190,10 @@ def apply_datacube(cube: xr.DataArray, context: dict) -> xr.DataArray:
     melt = get_melt_pomeroy(sca, ta, pr, sw, status, p, no_melt)
     sca_sum, tot_acc = compute_state_and_accumulation(sca, melt, status, delta)
     swe = np.round(get_swe(sca, melt, status, delta, sca_sum, tot_acc))
-    swe[unknown] = np.nan
 
-    out = cube.isel(bands=slice(0, 1)).copy(data=swe[:, None])
-    return out.assign_coords(bands=["swe"])
+    out = xr.DataArray(
+        np.stack([swe, days_since_obs], axis=1),
+        dims=cube.dims,
+        coords={**{k: v for k, v in cube.coords.items() if k != "bands"}, "bands": ["swe", "days_since_obs"]},
+    )
+    return out

@@ -13,17 +13,29 @@ def test_snow_free_gives_zero_swe(make_cube, run_udf):
     cube = swe_cube(make_cube, np.zeros((6, 3, 4)))
     result = run_udf(SWE_RECONSTRUCTION_UDF, cube)
     assert result.dims == ("t", "bands", "y", "x")
-    assert list(result.bands.values) == ["swe"]
+    assert list(result.bands.values) == ["swe", "days_since_obs"]
     np.testing.assert_array_equal(result.t.values, cube.t.values)
-    np.testing.assert_array_equal(result.values, 0)
+    np.testing.assert_array_equal(result.sel(bands="swe").values, 0)
+    np.testing.assert_array_equal(result.sel(bands="days_since_obs").values, 0)
 
 
-def test_cloud_gives_nodata(make_cube, run_udf):
+def test_cloud_is_carried_and_marked_with_its_age(make_cube, run_udf):
     sca = np.zeros((6, 3, 4))
-    sca[3] = 205
+    sca[3:5] = 205
     result = run_udf(SWE_RECONSTRUCTION_UDF, swe_cube(make_cube, sca))
-    assert np.isnan(result.values[3]).all()
-    assert (result.values[[0, 1, 2, 4, 5]] == 0).all()
+    assert (result.sel(bands="swe").values == 0).all()
+    assert (result.sel(bands="days_since_obs").values[:, 0, 0] == [0, 0, 0, 1, 2, 0]).all()
+
+
+def test_days_before_first_observation_count_down_and_never_observed_is_nan(make_cube, run_udf):
+    sca = np.zeros((4, 3, 4))
+    sca[:2] = 205
+    sca[:, 0, 0] = 205  # never observed
+    result = run_udf(SWE_RECONSTRUCTION_UDF, swe_cube(make_cube, sca))
+    age = result.sel(bands="days_since_obs").values
+    assert (age[:, 1, 1] == [-2, -1, 0, 0]).all()
+    assert np.isnan(age[:, 0, 0]).all()
+    assert np.isnan(result.sel(bands="swe").values[:, 0, 0]).all()
 
 
 def test_daily_meteo_is_used(make_cube, run_udf):
@@ -35,7 +47,7 @@ def test_daily_meteo_is_used(make_cube, run_udf):
     hotter[4] = 15.0  # differs only after day 0
     mild = run_udf(SWE_RECONSTRUCTION_UDF, swe_cube(make_cube, sca, ta=ta, precip=precip))
     hot = run_udf(SWE_RECONSTRUCTION_UDF, swe_cube(make_cube, sca, ta=hotter, precip=precip))
-    assert np.nanmax(mild.values) > 0
+    assert np.nanmax(mild.sel(bands="swe").values) > 0
     assert not np.array_equal(mild.values, hot.values, equal_nan=True)
 
 
@@ -44,9 +56,8 @@ def test_unknown_days_do_not_erase_the_snowpack(make_cube, run_udf):
     sca = np.repeat(np.array([np.nan, 100, 100, 205, 100, 100, 0, 0])[:, None, None], 3, axis=1).repeat(4, axis=2)
     ta = np.repeat(np.array([5, -5, -5, 5, 5, 5, 5, 5], float)[:, None, None], 3, axis=1).repeat(4, axis=2)
     precip = np.where(ta < 0, 10.0, 0.0)
-    swe = run_udf(SWE_RECONSTRUCTION_UDF, swe_cube(make_cube, sca, ta=ta, precip=precip)).values[:, 0]
-    assert np.isnan(swe[[0, 3]]).all()
-    assert np.isfinite(swe[[1, 2, 4, 5, 6, 7]]).all()
+    swe = run_udf(SWE_RECONSTRUCTION_UDF, swe_cube(make_cube, sca, ta=ta, precip=precip)).sel(bands="swe").values
+    assert np.isfinite(swe).all()  # unknown days are carried, not masked
     assert (swe[4] > 0).all()
 
 
@@ -64,8 +75,8 @@ def test_hydrological_year_start_blocks_early_melt(make_cube, run_udf):
     cube = swe_cube(make_cube, sca, ta=ta, precip=np.where(ta < 0, 10.0, 0.0))  # starts 2023-01-01
     melting = run_udf(SWE_RECONSTRUCTION_UDF, cube, context={"hydrological_year_start": "04-01"})
     frozen = run_udf(SWE_RECONSTRUCTION_UDF, cube, context={"hydrological_year_start": "10-01"})
-    assert np.nanmax(melting.values) > 0
-    np.testing.assert_array_equal(np.nan_to_num(frozen.values), 0)  # no melt -> nothing to reconstruct
+    assert np.nanmax(melting.sel(bands="swe").values) > 0
+    np.testing.assert_array_equal(np.nan_to_num(frozen.sel(bands="swe").values), 0)  # no melt -> nothing to reconstruct
 
 
 def test_basin_sca_gaps_are_interpolated(make_cube, run_udf):
@@ -77,7 +88,7 @@ def test_basin_sca_gaps_are_interpolated(make_cube, run_udf):
     dates = [str(t)[:10] for t in cube.t.values]
     basin = {dates[0]: 0.0, dates[2]: 40.0, dates[3]: 40.0, dates[4]: 40.0, dates[5]: 40.0}
     result = run_udf(SWE_RECONSTRUCTION_UDF, cube, context={"basin_sca": basin})
-    assert np.nanmax(result.values) > 0
+    assert np.nanmax(result.sel(bands="swe").values) > 0
 
 
 def test_basin_sca_context_replaces_neighborhood_sca(make_cube, run_udf):
@@ -89,5 +100,5 @@ def test_basin_sca_context_replaces_neighborhood_sca(make_cube, run_udf):
     local = run_udf(SWE_RECONSTRUCTION_UDF, cube)
     flat_basin = {str(t)[:10]: 20.0 for t in cube.t.values}
     basin = run_udf(SWE_RECONSTRUCTION_UDF, cube, context={"basin_sca": flat_basin})
-    assert np.nanmax(local.values) > 0
-    np.testing.assert_array_equal(basin.values, 0)
+    assert np.nanmax(local.sel(bands="swe").values) > 0
+    np.testing.assert_array_equal(basin.sel(bands="swe").values, 0)

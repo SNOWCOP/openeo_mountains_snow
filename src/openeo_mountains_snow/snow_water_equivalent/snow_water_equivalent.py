@@ -114,4 +114,4 @@ def snow_water_equivalent_cube(
             ],
         )
     )
-    return swe.rename_labels(dimension="bands", target=["swe"])
+    return swe.rename_labels(dimension="bands", target=["swe", "days_since_obs"])
