@@ -78,18 +78,26 @@ def compute_snow_cover_fraction_range_masks(
     return range_masks.merge_cubes(valid_and_snow_mask), labels
 
 
-def compute_conditional_probability(
-    all_masks: DataCube,
-    labels: list[str],
-) -> tuple[DataCube, DataCube, DataCube]:
-    """Return (conditional_probability, snow_sum, occurrences), all with the SCF range labels."""
-    def snow_in_range(mask_cube):
-        return mask_cube.and_(mask_cube.array_element(label="snow")) * 1.0
+def compute_conditional_probability(all_masks: DataCube, labels: list[str]) -> DataCube:
+    """One cube with bands `cp_<label>`, `snow_sum_<label>` and `occ_<label>` per SCF range.
 
-    snow_sum = (all_masks.apply(process=snow_in_range).filter_bands(bands=labels)
-                .reduce_dimension(reducer="sum", dimension="t"))
-    occurrences = all_masks.reduce_dimension(reducer="sum", dimension="t").filter_bands(bands=labels)
-    return snow_sum / occurrences, snow_sum, occurrences
+    Single branch (no merges), so the expensive `all_masks` chain is evaluated once:
+    cp = sum_t(range & snow) / sum_t(range).
+    """
+    def in_range_and_snow(d):
+        return array_create([d[label] * d["snow"] for label in labels] + [d[label] for label in labels])
+
+    sums = (all_masks.apply_dimension(dimension="bands", process=in_range_and_snow)
+            .rename_labels(dimension="bands", target=[f"snow_sum_{b}" for b in labels] + [f"occ_{b}" for b in labels])
+            .reduce_dimension(reducer="sum", dimension="t"))
+
+    def with_probability(d):
+        return array_create([d[f"snow_sum_{b}"] / d[f"occ_{b}"] for b in labels]
+                            + [d[f"snow_sum_{b}"] for b in labels] + [d[f"occ_{b}"] for b in labels])
+
+    return sums.apply_dimension(dimension="bands", process=with_probability).rename_labels(
+        dimension="bands",
+        target=[f"cp_{b}" for b in labels] + [f"snow_sum_{b}" for b in labels] + [f"occ_{b}" for b in labels])
 
 
 def create_modis_snow_cover_fraction_cube(

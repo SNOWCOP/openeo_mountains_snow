@@ -14,10 +14,7 @@ from openeo_mountains_snow.config import (
 
 # AGERA5 and ERA5 geopotential are 0.1 deg; load them this much wider so bilinear resampling has neighbours.
 COARSE_BUFFER_DEG = 0.2
-from openeo_mountains_snow.snow_water_equivalent.downscale_variables import (
-    downscale_shortwave_radiation,
-    downscale_temperature,
-)
+from openeo_mountains_snow.snow_water_equivalent.downscale_variables import downscale_meteo
 
 
 def extent_hemisphere(spatial_extent: dict) -> str:
@@ -57,12 +54,7 @@ def swe_meteo_cube(
         "https://stac.openeo.vito.be/collections/agera5_daily",
         spatial_extent=coarse_extent,
         temporal_extent=temporal_extent,
-    ))
-    # total_precipitation is stored with scale 0.01 -> mm/day.
-    precipitation = (agera.filter_bands(bands=["total_precipitation"]) * 0.01).rename_labels(
-        dimension="bands", target=["precipitation"])
-    agera = agera.filter_bands(bands=["2m_temperature_mean", "solar_radiation_flux"])
-    agera = agera.rename_labels(dimension="bands", target=["temperature-mean", "solar-radiation-flux"])
+    ).filter_bands(["2m_temperature_mean", "total_precipitation", "solar_radiation_flux"]))
 
     geopotential = connection.load_stac(
         GEOPOTENTIAL_STAC_URL,
@@ -71,13 +63,12 @@ def swe_meteo_cube(
     )
     if not geopotential.metadata.has_temporal_dimension():
         geopotential.metadata = geopotential.metadata.add_dimension("t", label=first_date, type="temporal")
-    geopotential = to_dem_grid(geopotential.max_time())
-    temperature = downscale_temperature(agera, dem, geopotential, hemisphere=extent_hemisphere(spatial_extent))
+    height = to_dem_grid(geopotential.max_time()) / 9.80665  # geopotential (m2/s2) -> height (m)
 
     if terrain.SLOPE_ASPECT_IN_RADIANS:
         slope_aspect = slope_aspect * (180.0 / math.pi)  # the shortwave downscaling wants degrees
-    shortwave_radiation = downscale_shortwave_radiation(agera, slope_aspect)
-    return temperature.merge_cubes(precipitation).merge_cubes(shortwave_radiation)
+    static = height.merge_cubes(dem.max_time()).merge_cubes(slope_aspect)
+    return downscale_meteo(agera, static, hemisphere=extent_hemisphere(spatial_extent))
 
 
 def basin_snow_cover_area(snow_cover_area: xr.DataArray) -> dict[str, float]:
@@ -102,7 +93,9 @@ def snow_water_equivalent_cube(
     meteo = swe_meteo_cube(connection, spatial_extent, first_date, temporal_extent)
     swe = (
         snow_cover_area
-        .merge_cubes(meteo.resample_cube_spatial(snow_cover_area, method="near"))  # no-op when already aligned
+        # meteo is already on the SCA grid (UTM, RESOLUTION); resample_cube_spatial(snow_cover_area) would
+        # make the SCA chain a second consumer and re-run it
+        .merge_cubes(meteo.resample_spatial(resolution=RESOLUTION, projection=utm_epsg(spatial_extent), method="near"))
         .apply_neighborhood(
             process=openeo.UDF.from_file(str(SWE_RECONSTRUCTION_UDF), context={
                 "basin_sca": basin_sca or {},

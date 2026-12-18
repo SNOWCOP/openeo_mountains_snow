@@ -89,7 +89,7 @@ JOB_OPTIONS = {
     "driver-memory": "2G",
     "driver-memoryOverhead": "2G",
     "python-memory": "disable",
-    'max-executors': 6
+    'max-executors': 8
 }
 # Medium: meteo, swe, sca, cp_occ (peak ~9 GB, cpu ratio 0.71-0.80).
 JOB_OPTIONS_MEDIUM = {**JOB_OPTIONS, "executor-memoryOverhead": "4G", 'max-executors': 4}
@@ -125,6 +125,7 @@ COMMON_UDF_DIR = Path(__file__).parent / 'common' / 'udfs'
 SCA_RECONSTRUCTION_UDF = SCA_UDF_DIR / 'snow_cover_area_reconstruction_udf.py'
 SWE_RECONSTRUCTION_UDF = SWE_UDF_DIR / 'snow_water_equivalent_udf.py'
 TEMPERATURE_DOWNSCALING_UDF = SWE_UDF_DIR / 'temperature_downscaling_udf.py'
+METEO_DOWNSCALING_UDF = SWE_UDF_DIR / 'meteo_downscaling_udf.py'
 REPRESENTATIVE_PIXELS_UDF = SCF_UDF_DIR / 'representative_pixels.py'
 SOLAR_POSITION_UDF = COMMON_UDF_DIR / 'solar_position_udf.py'
 INCIDENCE_ANGLE_UDF = COMMON_UDF_DIR / 'incidence_angle_udf.py'
