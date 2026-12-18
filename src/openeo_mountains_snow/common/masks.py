@@ -38,6 +38,12 @@ def glacier_mask(region, conn: openeo.Connection, cfg: DictConfig):
 
 def cloud_water_mask(region, time_period, conn: openeo.Connection, cfg:DictConfig, classes=None):
     """`classes`: precomputed `omnicloudmask_classes`, to avoid predicting twice."""
+    cloud, water = cloud_water_masks(region, time_period, conn, cfg, classes=classes)
+    return cloud | water
+
+
+def cloud_water_masks(region, time_period, conn: openeo.Connection, cfg: DictConfig, classes=None):
+    """Return separate cloud and water masks for training exclusion and output codes."""
     if cfg.omnicloudmask.model_url is not None:
         if classes is None:
             classes = omnicloudmask_classes(region, time_period, conn, cfg)
@@ -60,4 +66,4 @@ def cloud_water_mask(region, time_period, conn: openeo.Connection, cfg:DictConfi
     water_mask = water.reduce_dimension(dimension="bands", reducer=lambda x: any(
         [x[0] == water_value for water_value in cfg.water_mask.water_values]))
 
-    return cloud_mask | water_mask
+    return cloud_mask, water_mask

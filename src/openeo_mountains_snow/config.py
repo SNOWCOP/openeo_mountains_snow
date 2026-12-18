@@ -83,8 +83,8 @@ SCA_NEIGHBORHOOD_OVERLAP = PIXEL_RATIO
 # Tuned from batch-job usage metrics (peak executor memory, cpu_utilization_ratio).
 # Heavy: Sentinel-2 SCF chain (peak ~14.9 GB, cpu ratio 0.82).
 JOB_OPTIONS = {
-    "executor-memory": "8G",
-    "executor-memoryOverhead": "8G",
+    "executor-memory": "6G",
+    "executor-memoryOverhead": "10G",
     'executor-cores': 1,
     "driver-memory": "2G",
     "driver-memoryOverhead": "2G",

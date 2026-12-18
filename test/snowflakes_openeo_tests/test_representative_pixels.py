@@ -154,16 +154,75 @@ def test_sampling_covers_sun_angles_and_preserves_shadow_labels():
     assert not np.any(labels[:, :, :3])
 
 
-def test_glacier_pixels_are_never_shadow_training():
+def test_glacier_pixels_are_eligible_for_sun_training_only():
     cube = training_cube()
+    baseline = rp.apply_datacube(cube, {"total_samples": 240, "training_seed": 7})
     glacier = np.zeros(cube.sel(bands="B03").shape)
     glacier[:, 12:36, 25:32] = 1
+    glacier[:, 5:10, 5:20] = 1
     cube = xr.concat([cube, xr.DataArray(glacier, dims=("t", "y", "x")).expand_dims(bands=["glacier"])], dim="bands")
     with patch.object(rp, "inspect"):
         labels = rp.apply_datacube(cube, {"total_samples": 240, "training_seed": 7}).sel(bands="B03").values
     shadow = cube.sel(bands="shadow_mask").values == 1
-    assert not np.any(labels[glacier == 1])
+    assert not np.any(labels[(glacier == 1) & shadow])
+    sun = (glacier == 1) & ~shadow
+    assert np.any(labels[sun] > 0)
+    np.testing.assert_array_equal(labels[sun], baseline.sel(bands="B03").values[sun])
     assert np.any(labels[shadow & (glacier == 0)] > 0)
+
+
+@pytest.mark.parametrize("squeeze_time", [False, True])
+def test_final_output_codes_and_overlap_priority(squeeze_time):
+    cube = training_cube().isel(t=[0])
+    shape = cube.sel(bands="B03").shape
+    for band in ("glacier", "water_mask", "cloud_mask", "source_valid"):
+        mask = np.zeros(shape)
+        if band == "source_valid":
+            mask[:] = 1
+            mask[0, 0, 4] = 0
+        else:
+            start = {"glacier": 1, "water_mask": 2, "cloud_mask": 3}[band]
+            mask[0, 0, start:5] = 1
+        cube = xr.concat([cube, xr.DataArray(mask, dims=("t", "y", "x")).expand_dims(bands=[band])], dim="bands")
+    predicted = np.full(shape, 9.0)
+    predicted[0, 0, 5] = 255  # no model result / other nodata
+    if squeeze_time:
+        cube = cube.isel(t=0, drop=True)
+    with patch.object(rp, "classify_scenes", return_value=predicted):
+        result = rp.apply_datacube(cube, {"classify": True}).sel(bands="B03").values
+    np.testing.assert_array_equal(result.reshape(shape)[0, 0, :6], [0, 215, 210, 205, 255, 255])
+
+
+@pytest.mark.parametrize("scf, shadow, diff, green, swir, glacier, expected", [
+    (9, 0, 0.1, 0.5, 0.1, 0, 0),
+    (9, 0, 0.1, 0.5, 0.1, 1, 0),
+    (10, 0, 0.1, 0.5, 0.1, 0, 10),
+    (49, 1, 0.03, 0.5, 0.1, 0, 0),
+    (49, 1, 0, 0.5, 0.1, 0, 49),
+    (49, 1, 0.06, 0.5, 0.1, 0, 49),
+    (49, 1, 0.03, 0.5, 0.1, 1, 49),
+    (49, 0, 0.1, 0.5, 0.21, 0, 0),
+    (49, 0, 0.1, 0.14, 0.1, 0, 0),
+    (49, 0, 0.1, 0.15, 0.2, 0, 49),
+    (49, 0, 0.1, 0.14, 0.21, 1, 49),
+    (49, 1, 0.1, 0.14, 0.21, 0, 49),
+    (50, 0, 0.1, 0.14, 0.21, 0, 50),
+    (50, 1, 0.03, 0.14, 0.21, 0, 50),
+    (100, 0, 0.1, 0.14, 0.21, 0, 100),
+    *[(code, 0, 0.03, 0.14, 0.21, 0, code) for code in (205, 210, 215, 255, np.nan)],
+])
+def test_scf_cleaning_rules_and_boundaries(make_cube, scf, shadow, diff, green, swir, glacier, expected):
+    cube = make_cube({name: np.full((1, 1, 1), value) for name, value in {
+        "shadow_mask": shadow, "diff_B_NIR": diff, "B03": green,
+        "B11": swir, "glacier": glacier,
+    }.items()})
+    values = np.full((1, 1, 1), scf, dtype=float)
+    before = values.copy()
+    np.testing.assert_equal(rp.clean_scf(cube, values), np.full_like(values, expected))
+    np.testing.assert_equal(values, before)
+    if glacier == 0:
+        np.testing.assert_equal(rp.clean_scf(cube.drop_sel(bands="glacier"), values),
+                                np.full_like(values, expected))
 
 
 def test_empty_and_missing_scenes():
