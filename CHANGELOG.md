@@ -13,6 +13,7 @@
 ### Changed
 
 - The representative-pixel workflow now uses reflectance inputs, scene-aware training, a derived AOI neighborhood, and a hosted glacier mask.
+- The solar incidence angle now uses the Sentinel-2 `sunZenithAngles`/`sunAzimuthAngles` bands instead of the solar position UDF and STAC lookup (verified equivalent within 0.02°); the UDF remains for AGERA5 downscaling.
 - SCA reconstruction now supports the complete selected time window and uses explicit low-resolution/edge overlap handling.
 - SWE now consumes separate temperature, precipitation, and topographically corrected shortwave-radiation bands.
 - Validation and upscaling material was reorganized for clearer repository entry points.

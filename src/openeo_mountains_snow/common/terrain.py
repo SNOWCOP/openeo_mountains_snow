@@ -2,12 +2,7 @@
 
 import math
 
-from openeo import UDF
-from openeo.api.process import Parameter
 from openeo.processes import and_, arccos, array_append, array_create, cos, if_, or_, quantiles, sin
-
-from openeo_mountains_snow.common.sun import s2_tile_sun_angles
-from openeo_mountains_snow.config import SOLAR_POSITION_UDF
 
 
 # openEO slope()/aspect() output unit on CDSE: radians (checked: slope max 1.19, aspect max 6.28).
@@ -71,15 +66,6 @@ def slope_aspect(aoi, connection, cfg):
 
 
 def local_incidence_angle(s2_cube, aoi, time_period, connection, cfg, bands_to_retain = ["B02", "B03", "B04", "B08", "B11"]):
-    # Per-pixel sun angles (radians) at the overpass, replacing the scene-constant S2 angles.
-    # UDP builds have parameterised AOI/time: no STAC lookup, the UDF uses the S2 angle bands.
-    context = {}
-    if not isinstance(aoi, Parameter) and not isinstance(time_period, Parameter):
-        context = {"s2_tiles": s2_tile_sun_angles(aoi, time_period)}
-    s2_cube = s2_cube.apply_dimension(
-        dimension="bands", process=UDF.from_file(str(SOLAR_POSITION_UDF), context=context)
-    ).rename_labels(dimension="bands", target=s2_cube.metadata.band_names + ["zenith", "azimuth"])
-
     slope_aspect_cube = slope_aspect(aoi, connection, cfg)
     combined = s2_cube.merge_cubes(slope_aspect_cube)
 
@@ -89,8 +75,9 @@ def local_incidence_angle(s2_cube, aoi, time_period, connection, cfg, bands_to_r
 
     # define the solar incidence angle function per-pixel
     def compute_sia(data):
-        zenith_rad = data["zenith"]
-        azimuth_rad = data["azimuth"]
+        # S2 per-pixel sun angle bands (degrees)
+        zenith_rad = data["sunZenithAngles"] * deg2rad
+        azimuth_rad = data["sunAzimuthAngles"] * deg2rad
         slope_rad = data["slope"] if SLOPE_ASPECT_IN_RADIANS else data["slope"] * deg2rad
         aspect_rad = data["aspect"] if SLOPE_ASPECT_IN_RADIANS else data["aspect"] * deg2rad
 
